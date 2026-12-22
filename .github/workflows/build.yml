@@ -1,0 +1,104 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+
+      - name: Install Buildozer
+        run: |
+          pip install --upgrade pip
+          pip install buildozer "cython<3"
+
+      - name: Cache Buildozer
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ hashFiles('buildozer.spec') }}
+
+      - name: Pre-install Android SDK (fixed build-tools)
+        run: |
+          set +o pipefail
+          SDK=$HOME/.buildozer/android/platform/android-sdk
+          mkdir -p "$SDK/platforms"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          # Fallback: reuse the platform already present on the runner
+          if [ ! -d "$SDK/platforms/android-34" ] && [ -d "$ANDROID_HOME/platforms/android-34" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-34" "$SDK/platforms/android-34"
+          fi
+          ln -sfn $ANDROID_HOME/cmdline-tools/latest "$SDK/tools"
+          echo "build-tools:"; ls "$SDK/build-tools"
+          echo "platforms:"; ls "$SDK/platforms"
+
+      - name: Build APK
+        env:
+          URL_freetype: https://downloads.sourceforge.net/project/freetype/freetype2/{version}/freetype-{version}.tar.gz
+        run: |
+          set -o pipefail
+          buildozer -v android debug 2>&1 | tee build.log
+
+      - name: Show the real error
+        if: failure()
+        run: |
+          python3 - << 'PY'
+          import os, re
+          raw = open("build.log", errors="ignore").read()
+          raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
+          lines = raw.splitlines()
+          noise = re.compile(r"^#\s+[A-Za-z_0-9]+ = |^export |^\s*env\b|system-images;|^\[[ =]*\] \d+%")
+          marker = re.compile(r"Command failed|ErrorReturnCode|Traceback \(most recent|RUN COMMAND|STDERR")
+          idx = next((i for i, l in enumerate(lines) if marker.search(l)), len(lines))
+          clean = lambda seq: [l[:250] for l in seq if l.strip() and not noise.search(l)]
+          before = clean(lines[max(0, idx - 200):idx])[-25:]
+          after = clean(lines[idx:idx + 400])[:25]
+          hits = clean([l for l in lines if re.search(r"error:|Error|ERROR|fatal|No such file|not found|undefined reference", l)])
+          text = ("== Avant ==\n" + "\n".join(before)
+                  + "\n== A partir de l'echec ==\n" + "\n".join(after)
+                  + "\n== Erreurs (dernieres) ==\n" + "\n".join(hits[-12:]))
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("### Derniere erreur du build\n```\n" + text + "\n```\n")
+          msg = text[-3500:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print("::error title=Derniere erreur du build::" + msg)
+          PY
+
+      - name: Upload full log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: bin/*.apk
