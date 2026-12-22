@@ -16,7 +16,6 @@ icon.filename = %(source.dir)s/icon.png
 orientation = portrait
 fullscreen = 0
 
-android.permissions = INTERNET,READ_EXTERNAL_STORAGE,WRITE_EXTERNAL_STORAGE,MANAGE_EXTERNAL_STORAGE
 android.api = 34
 android.minapi = 21
 android.ndk = 25b
